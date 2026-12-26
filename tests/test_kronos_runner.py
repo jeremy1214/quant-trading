@@ -304,14 +304,14 @@ def test_kronos_backend_missing_dependency_error_and_micro_batching(
         def eval(self):
             return self
 
-    def fake_calc_time_stamps(dt_index: pd.DatetimeIndex) -> pd.DataFrame:
+    def fake_calc_time_stamps(ts_series: pd.Series) -> pd.DataFrame:
         return pd.DataFrame(
             {
-                "minute": dt_index.minute,
-                "hour": dt_index.hour,
-                "weekday": dt_index.day_of_week,
-                "day": dt_index.day,
-                "month": dt_index.month,
+                "minute": ts_series.dt.minute,
+                "hour": ts_series.dt.hour,
+                "weekday": ts_series.dt.day_of_week,
+                "day": ts_series.dt.day,
+                "month": ts_series.dt.month,
             }
         )
 

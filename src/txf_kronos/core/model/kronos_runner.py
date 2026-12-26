@@ -73,9 +73,15 @@ def _prepare_feature_matrix(context_df: pd.DataFrame) -> np.ndarray:
     work = pd.DataFrame(index=context_df.index)
     for col in _FEATURE_COLS:
         if col in context_df.columns:
-            work[col] = pd.to_numeric(context_df[col], errors="coerce").fillna(0.0)
+            work[col] = pd.to_numeric(context_df[col], errors="coerce")
         else:
-            work[col] = 0.0
+            work[col] = np.nan
+    for col in ("open", "high", "low", "close", "volume"):
+        work[col] = work[col].fillna(0.0)
+    if work["amount"].isna().all():
+        work["amount"] = work["volume"] * work[["open", "high", "low", "close"]].mean(axis=1)
+    else:
+        work["amount"] = work["amount"].fillna(0.0)
     return work.to_numpy(dtype=np.float32)
 
 
@@ -180,10 +186,10 @@ class KronosBackend:
         x_norm = np.clip((x - x_mean) / (x_std + _EPS), -5.0, 5.0).astype(np.float32)
 
         x_stamp = np.asarray(
-            calc_time_stamps(pd.DatetimeIndex(x_timestamps)), dtype=np.float32
+            calc_time_stamps(pd.Series(pd.to_datetime(x_timestamps))), dtype=np.float32
         )
         y_stamp = np.asarray(
-            calc_time_stamps(pd.DatetimeIndex(y_timestamps)), dtype=np.float32
+            calc_time_stamps(pd.Series(pd.to_datetime(y_timestamps))), dtype=np.float32
         )
 
         x_base = torch.from_numpy(x_norm[None, :, :]).to(resolved_device)

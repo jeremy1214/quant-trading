@@ -17,3 +17,4 @@ data/*.csv
 # Superpowers scratch / SDD workspace
 .superpowers/
 .worktrees/
+vendor/

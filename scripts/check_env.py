@@ -49,6 +49,19 @@ def main() -> int:
         print(f"CUDA fp16 matmul: [FAIL] {exc}")
         ok = False
 
+    try:
+        from model.kronos import (
+            Kronos,
+            KronosTokenizer,
+            auto_regressive_inference,
+            calc_time_stamps,
+        )
+
+        print("shiyu-coder/Kronos (model.kronos): [OK]")
+    except Exception as exc:
+        print(f"shiyu-coder/Kronos (model.kronos): [FAIL] {exc}")
+        ok = False
+
     return 0 if ok else 1
 
 
