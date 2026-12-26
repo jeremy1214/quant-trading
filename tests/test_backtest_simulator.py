@@ -320,3 +320,120 @@ def test_settlement_force_close_at_1245() -> None:
     assert trade.exit_ts == datetime(2026, 7, 15, 12, 45, tzinfo=TAIPEI_TZ)
     assert trade.entry_price == pytest.approx(22007.0)
     assert trade.exit_price == pytest.approx(22013.0)
+
+
+def test_backtest_engine_syncs_contract_and_slippage_overrides_to_signal_engine() -> None:
+    cfg = AppConfig()
+    cfg.risk.account_equity_twd = 1_000_000.0
+    cfg.risk.default_contract = "TMF"
+    cfg.costs.slippage_pts = 2.0
+    cfg.signal.min_net_expected_pts = 25.0
+
+    # Median return = +40 pts.
+    # At TMF + slippage 2: roundtrip cost ~7.28 pts -> net ~32.72 >= 25 (passes).
+    # At TXF + slippage 10: roundtrip cost ~21.38 pts -> net ~18.62 < 25 (blocked!).
+    signal_ts = datetime(2026, 7, 6, 9, 45, tzinfo=TAIPEI_TZ)
+    bull = int(30 * 0.8)
+    bear = 30 - bull
+    scripted = (
+        [40.0] * bull + [-20.0] * bear,
+        [-20.0] * 30,
+        [40.0] * bull + [5.0] * bear,
+    )
+    specs = [
+        (22000.0, 22020.0, 21980.0, 22000.0),
+        (22000.0, 22015.0, 21990.0, 22010.0),
+        (22010.0, 22030.0, 22000.0, 22025.0),
+    ]
+    bars, start_idx = _make_warmup_and_test_bars(signal_ts, specs)
+    engine = BacktestEngine(
+        cfg,
+        KronosRunner(cfg.model, backend=_ScriptedBackend(signal_map={signal_ts: scripted})),
+        SignalEngine(cfg),
+        EventCalendar(),
+    )
+
+    res_default = engine.run(
+        bars, BacktestConfig(start_idx=start_idx, contract_type="TMF", slippage_pts=2.0)
+    )
+    res_override = engine.run(
+        bars, BacktestConfig(start_idx=start_idx, contract_type="TXF", slippage_pts=10.0)
+    )
+
+    assert res_default.signals[0].direction == "LONG"
+    assert res_default.signals[0].sizing is not None
+    assert res_default.signals[0].sizing.contract_type == "TMF"
+
+    assert res_override.signals[0].direction == "FLAT"
+    assert res_override.signals[0].sizing is not None
+    assert res_override.signals[0].sizing.contract_type == "TXF"
+    assert res_override.signals[0].net_expected_pts < 25.0
+    assert len(res_override.trades) == 0
+
+    # Caller's SignalEngine config must remain unmutated.
+    assert engine.signal_engine.config.risk.default_contract == "TMF"
+    assert engine.signal_engine.config.costs.slippage_pts == 2.0
+
+
+def test_early_rollover_force_closes_position_and_adjusts_benchmark() -> None:
+    cfg = AppConfig()
+    # Early contract switch on Tue 2026-07-07 (well before 3rd Wed 2026-07-15).
+    signal_ts = datetime(2026, 7, 6, 9, 45, tzinfo=TAIPEI_TZ)
+    specs = [
+        (22000.0, 22020.0, 21980.0, 22000.0),  # 0: TXF202607 signal bar
+        (22005.0, 22025.0, 21995.0, 22015.0),  # 1: TXF202607 entry (22007), closes 22015
+        (21715.0, 21735.0, 21700.0, 21730.0),  # 2: TXF202608 rollover (-300 dividend jump, +15 real move)
+        (21730.0, 21750.0, 21720.0, 21740.0),  # 3: TXF202608 (+25 real move from roll open)
+    ]
+    bars, start_idx = _make_warmup_and_test_bars(signal_ts, specs)
+    for i, b in enumerate(bars):
+        b.contract = "TXF202607" if i < start_idx + 2 else "TXF202608"
+    bars = compute_point_in_time_rollover(bars)
+    assert bars[start_idx + 2].is_rollover_bar is True
+    assert bars[start_idx + 2].cum_roll_offset == pytest.approx(-300.0)
+
+    engine = BacktestEngine(
+        cfg,
+        KronosRunner(cfg.model, backend=_ScriptedBackend(signal_map={signal_ts: _bullish_offsets()})),
+        SignalEngine(cfg),
+        EventCalendar(),
+    )
+    res = engine.run(bars, BacktestConfig(start_idx=start_idx, contract_type="TMF"))
+
+    assert len(res.trades) == 1
+    trade = res.trades[0]
+    assert trade.exit_reason == "ROLLOVER_FORCE_CLOSE"
+    assert trade.exit_ts == bars[start_idx + 1].close_ts
+    assert trade.entry_price == pytest.approx(22007.0)
+    assert trade.exit_price == pytest.approx(22013.0)  # prev_bar.raw_close 22015 - 2.0 slippage
+
+    # Rollover-adjusted Buy & Hold:
+    # bar 0: 0; bar 1: +15; bar 2: (21730 - 22000) - (-300) = +30; bar 3: (21740 - 22000) - (-300) = +40
+    assert res.benchmark_curve_df["benchmark_pts"].tolist() == pytest.approx(
+        [0.0, 15.0, 30.0, 40.0]
+    )
+
+
+def test_pending_entry_is_cancelled_on_rollover_bar() -> None:
+    cfg = AppConfig()
+    signal_ts = datetime(2026, 7, 6, 9, 45, tzinfo=TAIPEI_TZ)
+    specs = [
+        (22000.0, 22020.0, 21980.0, 22000.0),  # 0: TXF202607 signal bar
+        (22010.0, 22025.0, 21995.0, 22015.0),  # 1: TXF202608 rollover (+10 small roll gap)
+        (22015.0, 22030.0, 22005.0, 22020.0),  # 2: TXF202608
+    ]
+    bars, start_idx = _make_warmup_and_test_bars(signal_ts, specs)
+    for i, b in enumerate(bars):
+        b.contract = "TXF202607" if i <= start_idx else "TXF202608"
+    bars = compute_point_in_time_rollover(bars)
+    assert bars[start_idx + 1].is_rollover_bar is True
+
+    engine = BacktestEngine(
+        cfg,
+        KronosRunner(cfg.model, backend=_ScriptedBackend(signal_map={signal_ts: _bullish_offsets()})),
+        SignalEngine(cfg),
+        EventCalendar(),
+    )
+    res = engine.run(bars, BacktestConfig(start_idx=start_idx, contract_type="TMF"))
+    assert res.signals[0].direction == "LONG"
+    assert len(res.trades) == 0

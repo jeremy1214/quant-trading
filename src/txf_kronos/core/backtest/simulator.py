@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -187,6 +187,24 @@ class BacktestEngine:
         awake_windows = self.config.session.awake_windows
         pred_len = self.config.model.pred_len
 
+        sig_cfg = self.signal_engine.config
+        if (
+            sig_cfg.risk.default_contract != contract_type
+            or float(sig_cfg.costs.slippage_pts) != slippage
+        ):
+            synced_cfg = replace(
+                sig_cfg,
+                costs=replace(sig_cfg.costs, slippage_pts=slippage),
+                risk=replace(sig_cfg.risk, default_contract=contract_type),
+            )
+            signal_engine = SignalEngine(
+                synced_cfg,
+                calendar=self.signal_engine.calendar,
+                filters=self.signal_engine.filters,
+            )
+        else:
+            signal_engine = self.signal_engine
+
         oos_leakage_warning = bool(
             self.runner.is_before_training_cutoff(bars[start_idx].close_ts)
         )
@@ -203,6 +221,7 @@ class BacktestEngine:
         peak_pts = 0.0
         max_dd_pts = 0.0
         base_price = float(bars[start_idx].raw_close)
+        base_offset = float(bars[start_idx].cum_roll_offset)
         peak_abs = base_price
         max_dd_pct = 0.0
 
@@ -246,6 +265,22 @@ class BacktestEngine:
             l_t = float(bar.raw_low)
             c_t = float(bar.raw_close)
             awake = is_in_awake_window(bar_ts, awake_windows)
+
+            # Isolate contract rollovers before executing entries or SL/TP on the new contract.
+            if bar.is_rollover_bar and t > 0:
+                if pos is not None:
+                    prev_bar = bars[t - 1]
+                    exit_px = _exit_with_slippage(
+                        pos.direction, float(prev_bar.raw_close), slippage
+                    )
+                    close_position(
+                        pos,
+                        to_taipei_ts(prev_bar.close_ts),
+                        exit_px,
+                        "ROLLOVER_FORCE_CLOSE",
+                    )
+                    pos = None
+                pending = None
 
             # Step A: Execute pending entry queued from bar t-1 close.
             if pending is not None and pos is None:
@@ -327,7 +362,7 @@ class BacktestEngine:
 
             # Step C: Evaluate signal at bar t close (strictly no bars > t).
             fc = self.runner.forecast_at(bars, end_idx=t)
-            card = self.signal_engine.evaluate(bars, end_idx=t, forecast=fc)
+            card = signal_engine.evaluate(bars, end_idx=t, forecast=fc)
             signals.append(card)
 
             if pos is not None:
@@ -393,7 +428,7 @@ class BacktestEngine:
                     "position": pos_label,
                 }
             )
-            bm_pts = c_t - base_price
+            bm_pts = (c_t - base_price) - (float(bar.cum_roll_offset) - base_offset)
             bm_rows.append(
                 {
                     "timestamp": bar_ts,

@@ -22,6 +22,7 @@ from txf_kronos.app._shared import (
 )
 from txf_kronos.core.config import save_config
 from txf_kronos.core.data.csv_provider import CsvDataProvider
+from txf_kronos.core.data.rollover import compute_point_in_time_rollover
 from txf_kronos.core.data.validator import validate_bars
 
 st.set_page_config(page_title="資料與設定中心", layout="wide")
@@ -56,6 +57,16 @@ if st.button("匯入 CSV 至 SQLite", type="primary"):
         if bars is not None:
             report = validate_bars(bars)
             count = store.upsert_bars(bars)
+            all_bars = store.load_bars()
+            adjusted = compute_point_in_time_rollover(all_bars)
+            changed = [
+                new
+                for old, new in zip(all_bars, adjusted)
+                if old.cum_roll_offset != new.cum_roll_offset
+                or old.is_rollover_bar != new.is_rollover_bar
+            ]
+            if changed:
+                store.upsert_bars(changed)
             st.success(f"成功匯入 {count:,} 筆 K 線至 {store.db_path}")
             q1, q2, q3, q4 = st.columns(4)
             q1.metric("總筆數", report.total_bars)
@@ -121,8 +132,8 @@ with st.form("config_form"):
 
     st.subheader("交易成本與風險")
     cc1, cc2, cc3, cc4 = st.columns(4)
-    tax_rate = cc1.number_input("期交稅率", value=float(cfg.costs.tax_rate), format="%.6f")
-    slippage_pts = cc2.number_input("預設滑價 (pts)", value=float(cfg.costs.slippage_pts), step=0.5)
+    tax_rate = cc1.number_input("期交稅率", min_value=0.0, value=float(cfg.costs.tax_rate), format="%.6f")
+    slippage_pts = cc2.number_input("預設滑價 (pts)", min_value=0.0, value=float(cfg.costs.slippage_pts), step=0.5)
     default_contract = cc3.selectbox(
         "預設合約",
         CONTRACT_TYPES,

@@ -42,7 +42,7 @@ class CsvDataProvider:
         return "1H"
 
     def _load(self) -> list[Bar]:
-        df = pd.read_csv(self.csv_path)
+        df = pd.read_csv(self.csv_path, encoding="utf-8-sig")
         df.columns = [str(col).strip().lower() for col in df.columns]
         missing = _REQUIRED_COLUMNS - set(df.columns)
         if missing:

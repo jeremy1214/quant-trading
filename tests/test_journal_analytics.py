@@ -258,3 +258,100 @@ def test_backfill_signal_forward_returns_updates_once_and_adjusts_rollover(
     # Second run with same bars is idempotent (already updated signal is skipped)
     updated_second = backfill_signal_forward_returns(store, bars, horizon=2)
     assert updated_second == 0
+
+
+def test_journal_comparison_deduplicates_signal_id_and_excludes_discretionary_followed() -> None:
+    canonical_trades = [
+        _make_trade("sig-1", 80.0, ts_hour=9),
+        _make_trade("sig-2", -40.0, ts_hour=10),
+    ]
+    # Newest-first ordering matching SQLiteStore.list_journal_entries().
+    entries = [
+        JournalEntry(
+            entry_id="jrn-1-new",
+            signal_id="sig-1",
+            entry_ts=datetime(2026, 7, 1, 12, 0, tzinfo=TAIPEI_TZ),
+            followed=True,
+            direction="LONG",
+            contract_type="TMF",
+            contracts=1,
+            actual_entry_price=22000.0,
+            actual_exit_price=22075.0,
+            actual_pnl_pts=75.0,
+            actual_pnl_twd=750.0,
+            deviation_tag="照表操作",
+            notes="Updated fill",
+        ),
+        JournalEntry(
+            entry_id="jrn-1-old",
+            signal_id="sig-1",
+            entry_ts=datetime(2026, 7, 1, 10, 0, tzinfo=TAIPEI_TZ),
+            followed=True,
+            direction="LONG",
+            contract_type="TMF",
+            contracts=1,
+            actual_entry_price=22000.0,
+            actual_exit_price=22050.0,
+            actual_pnl_pts=50.0,
+            actual_pnl_twd=500.0,
+            deviation_tag="猶豫漏單",
+            notes="Stale duplicate",
+        ),
+        # Older entry marked followed=True superseded by newer followed=False.
+        JournalEntry(
+            entry_id="jrn-2-new",
+            signal_id="sig-2",
+            entry_ts=datetime(2026, 7, 1, 12, 30, tzinfo=TAIPEI_TZ),
+            followed=False,
+            direction="LONG",
+            contract_type="TMF",
+            contracts=1,
+            actual_entry_price=None,
+            actual_exit_price=None,
+            actual_pnl_pts=None,
+            actual_pnl_twd=None,
+            deviation_tag="事件觀望",
+            notes="Actually skipped",
+        ),
+        JournalEntry(
+            entry_id="jrn-2-old",
+            signal_id="sig-2",
+            entry_ts=datetime(2026, 7, 1, 10, 30, tzinfo=TAIPEI_TZ),
+            followed=True,
+            direction="LONG",
+            contract_type="TMF",
+            contracts=1,
+            actual_entry_price=22000.0,
+            actual_exit_price=21960.0,
+            actual_pnl_pts=-40.0,
+            actual_pnl_twd=-400.0,
+            deviation_tag="違規扛單",
+            notes="Stale followed entry",
+        ),
+        # Discretionary trade erroneously flagged followed=True must NOT pollute actual_followed_*.
+        JournalEntry(
+            entry_id="jrn-disc-flagged",
+            signal_id="",
+            entry_ts=datetime(2026, 7, 1, 13, 0, tzinfo=TAIPEI_TZ),
+            followed=True,
+            direction="LONG",
+            contract_type="TMF",
+            contracts=1,
+            actual_entry_price=22000.0,
+            actual_exit_price=22200.0,
+            actual_pnl_pts=200.0,
+            actual_pnl_twd=2000.0,
+            deviation_tag="提早平倉",
+            notes="Standalone discretionary trade",
+        ),
+    ]
+
+    summary = compute_journal_comparison(canonical_trades, entries, ref_contract="TMF")
+    assert summary.actual_followed_count == 1
+    assert summary.actual_net_pts == pytest.approx(75.0)
+    assert summary.actual_net_twd == pytest.approx(750.0)
+    assert summary.actual_win_rate == pytest.approx(1.0)
+    assert summary.discretionary_count == 1
+    assert summary.dodged_bad_count == 1
+    assert summary.dodged_bad_pts == pytest.approx(40.0)
+    assert summary.deviation_breakdown == {"照表操作": 1, "事件觀望": 1, "提早平倉": 1}

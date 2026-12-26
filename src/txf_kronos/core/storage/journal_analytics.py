@@ -50,7 +50,18 @@ def compute_journal_comparison(
     )
     system_ref_twd = float(system_net_pts * CONTRACT_MULTIPLIERS[ref_contract])
 
-    followed_entries = [e for e in entries if e.followed]
+    latest_by_sig: dict[str, JournalEntry] = {}
+    discretionary_entries: list[JournalEntry] = []
+    for entry in entries:
+        sid = (entry.signal_id or "").strip()
+        if not sid:
+            discretionary_entries.append(entry)
+            continue
+        prev = latest_by_sig.get(sid)
+        if prev is None or to_taipei_ts(entry.entry_ts) > to_taipei_ts(prev.entry_ts):
+            latest_by_sig[sid] = entry
+
+    followed_entries = [e for e in latest_by_sig.values() if e.followed]
     actual_followed_count = len(followed_entries)
     closed_pts = [
         float(e.actual_pnl_pts)
@@ -71,14 +82,14 @@ def compute_journal_comparison(
         )
     )
 
-    discretionary_count = sum(1 for e in entries if not e.signal_id)
+    discretionary_count = len(discretionary_entries)
     deviation_breakdown: dict[str, int] = {}
-    for entry in entries:
+    for entry in (*latest_by_sig.values(), *discretionary_entries):
         tag = entry.deviation_tag.strip() if entry.deviation_tag else ""
         if tag:
             deviation_breakdown[tag] = deviation_breakdown.get(tag, 0) + 1
 
-    followed_signal_ids = {e.signal_id for e in followed_entries if e.signal_id}
+    followed_signal_ids = {e.signal_id.strip() for e in followed_entries}
     missed_good_count = 0
     missed_good_pts = 0.0
     dodged_bad_count = 0

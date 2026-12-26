@@ -72,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.model is not None:
         cfg.model.name = args.model
     contract_type = args.contract or cfg.risk.default_contract
+    cfg.risk.default_contract = contract_type
+    if args.slippage is not None:
+        cfg.costs.slippage_pts = float(args.slippage)
 
     bars = CsvDataProvider(args.csv).fetch_bars()
     if not bars:

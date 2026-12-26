@@ -20,6 +20,7 @@ from txf_kronos.core.data.txf_session import (
     next_txf_1h_close_timestamps,
 )
 from txf_kronos.core.data.validator import validate_bars
+from txf_kronos.core.storage.sqlite_store import SQLiteStore
 from txf_kronos.core.types import Bar
 
 
@@ -145,3 +146,51 @@ def test_csv_provider_auto_1m_and_strict_mode_and_validator_missing_spike(tmp_pa
     rep = validate_bars([b0, b2], spike_threshold_pct=0.05)
     assert rep.missing_bar_count == 1  # 10:45 missing
     assert rep.spike_bar_timestamps == [datetime(2026, 7, 1, 11, 45, tzinfo=TAIPEI_TZ)]
+
+
+def test_csv_provider_reads_utf8_bom(tmp_path: Path) -> None:
+    bom_csv = tmp_path / "bom_txf.csv"
+    content = (
+        "timestamp,open,high,low,close,volume\n"
+        "2026-07-01 09:45:00,22000,22030,21990,22020,120\n"
+    )
+    bom_csv.write_bytes(b"\xef\xbb\xbf" + content.encode("utf-8"))
+
+    bars = CsvDataProvider(bom_csv, timeframe="1H").fetch_bars()
+    assert len(bars) == 1
+    assert bars[0].raw_close == pytest.approx(22020.0)
+
+
+def test_incremental_csv_import_recomputes_boundary_rollover_offset(
+    tmp_path: Path,
+) -> None:
+    m1 = tmp_path / "june.csv"
+    m2 = tmp_path / "july.csv"
+    pd.DataFrame([
+        {"timestamp": "2026-06-16 12:45:00", "open": 22000, "high": 22020, "low": 21980, "close": 22000, "volume": 500, "contract": "TXF202606"},
+        {"timestamp": "2026-06-16 13:45:00", "open": 22000, "high": 22030, "low": 21990, "close": 22010, "volume": 600, "contract": "TXF202606"},
+    ]).to_csv(m1, index=False)
+    pd.DataFrame([
+        {"timestamp": "2026-06-16 16:00:00", "open": 21710, "high": 21730, "low": 21700, "close": 21720, "volume": 400, "contract": "TXF202607"},
+        {"timestamp": "2026-06-16 17:00:00", "open": 21720, "high": 21750, "low": 21710, "close": 21740, "volume": 450, "contract": "TXF202607"},
+    ]).to_csv(m2, index=False)
+
+    store = SQLiteStore(tmp_path / "inc.db")
+    store.init_schema()
+    for csv_path in (m1, m2):
+        batch = CsvDataProvider(csv_path, timeframe="1H").fetch_bars()
+        store.upsert_bars(batch)
+        all_bars = store.load_bars()
+        adjusted = compute_point_in_time_rollover(all_bars)
+        changed = [
+            new
+            for old, new in zip(all_bars, adjusted)
+            if old.cum_roll_offset != new.cum_roll_offset
+            or old.is_rollover_bar != new.is_rollover_bar
+        ]
+        if changed:
+            store.upsert_bars(changed)
+
+    loaded = store.load_bars()
+    assert [b.cum_roll_offset for b in loaded] == pytest.approx([0.0, 0.0, -300.0, -300.0])
+    assert [b.is_rollover_bar for b in loaded] == [False, False, True, False]

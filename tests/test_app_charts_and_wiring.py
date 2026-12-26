@@ -267,3 +267,72 @@ def test_parse_awake_windows_validates_strict_hhmm() -> None:
     ):
         with pytest.raises(ValueError):
             parse_awake_windows(bad_text)
+
+
+def test_run_backtest_cli_syncs_contract_and_slippage_to_signal_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+    import sys
+
+    script_path = REPO_ROOT / "scripts" / "run_backtest.py"
+    spec = importlib.util.spec_from_file_location("run_backtest_cli", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["run_backtest_cli"] = mod
+    spec.loader.exec_module(mod)
+
+    csv_path = tmp_path / "cli_bars.csv"
+    pd.DataFrame(
+        [
+            {"timestamp": "2026-07-06 09:45:00", "open": 22000, "high": 22020, "low": 21980, "close": 22010, "volume": 100},
+            {"timestamp": "2026-07-06 10:45:00", "open": 22010, "high": 22030, "low": 21995, "close": 22020, "volume": 110},
+        ]
+    ).to_csv(csv_path, index=False)
+
+    captured: dict[str, object] = {}
+
+    class _DummyEngine:
+        def __init__(self, cfg, runner, signal_engine, calendar) -> None:
+            captured["contract"] = signal_engine.config.risk.default_contract
+            captured["slippage"] = signal_engine.config.costs.slippage_pts
+
+        def run(self, bars, bt_cfg):
+            from txf_kronos.core.backtest.simulator import BacktestResult, _compute_metrics
+
+            return BacktestResult(
+                config=bt_cfg,
+                metrics=_compute_metrics([], [0.0], 0.0, 0.0),
+                trades=[],
+                signals=[],
+                equity_curve_df=pd.DataFrame(),
+                benchmark_curve_df=pd.DataFrame(),
+                oos_leakage_warning=False,
+            )
+
+    monkeypatch.setattr(mod, "BacktestEngine", _DummyEngine)
+    rc = mod.main(["--csv", str(csv_path), "--contract", "TXF", "--slippage", "5.0"])
+    assert rc == 0
+    assert captured == {"contract": "TXF", "slippage": 5.0}
+
+
+def test_app_pages_include_final_fix_wiring() -> None:
+    p1 = (APP_DIR / "pages" / "1_signal_replay.py").read_text(encoding="utf-8")
+    assert "bars[selected_idx].close_ts.isoformat()" in p1
+    assert "len(bars)" in p1
+    assert "cfg_fp" in p1
+    assert "events_fp" in p1
+
+    p2 = (APP_DIR / "pages" / "2_backtest_compare.py").read_text(encoding="utf-8")
+    assert "slippage_pts=float(slippage_pts)" in p2
+    assert "default_contract=contract_type" in p2
+
+    p3 = (APP_DIR / "pages" / "3_trade_journal.py").read_text(encoding="utf-8")
+    assert "canonical_signal_ids" in p3
+    assert "existing_by_sig" in p3
+    assert "followed=False if is_discretionary else bool(followed)" in p3
+
+    p4 = (APP_DIR / "pages" / "4_data_settings.py").read_text(encoding="utf-8")
+    assert "compute_point_in_time_rollover(all_bars)" in p4
+    assert 'number_input("期交稅率", min_value=0.0' in p4
+    assert 'number_input("預設滑價 (pts)", min_value=0.0' in p4

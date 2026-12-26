@@ -82,6 +82,8 @@ if run_bt:
         run_cfg = replace(
             cfg,
             model=replace(cfg.model, name=model_name),
+            costs=replace(cfg.costs, slippage_pts=float(slippage_pts)),
+            risk=replace(cfg.risk, default_contract=contract_type),
             signal=replace(
                 cfg.signal,
                 min_net_expected_pts=float(min_net_pts),

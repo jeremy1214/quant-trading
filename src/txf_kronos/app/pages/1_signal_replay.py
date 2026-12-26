@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import json
+from dataclasses import asdict
+
 import streamlit as st
 
 from txf_kronos.app._shared import (
@@ -52,7 +56,28 @@ with st.sidebar:
 
     run_btn = st.button("產生 / 檢視訊號", type="primary", use_container_width=True)
 
-run_key = (selected_idx, model_name, use_demo, pred_len, sample_count, temperature, top_p, int(seed))
+cfg_fp = hashlib.blake2b(
+    json.dumps(asdict(cfg), sort_keys=True, default=str).encode("utf-8"),
+    digest_size=8,
+).hexdigest()
+events_fp = hashlib.blake2b(
+    json.dumps(calendar.custom_events, sort_keys=True, default=str).encode("utf-8"),
+    digest_size=8,
+).hexdigest()
+run_key = (
+    selected_idx,
+    len(bars),
+    bars[selected_idx].close_ts.isoformat(),
+    model_name,
+    use_demo,
+    pred_len,
+    sample_count,
+    temperature,
+    top_p,
+    int(seed),
+    cfg_fp,
+    events_fp,
+)
 if run_btn or st.session_state.get("replay_key") != run_key:
     try:
         runner = build_runner(

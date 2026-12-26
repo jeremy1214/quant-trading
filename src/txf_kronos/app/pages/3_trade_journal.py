@@ -41,7 +41,13 @@ ref_contract = c_top2.selectbox(
     index=CONTRACT_TYPES.index(cfg.risk.default_contract),
 )
 
-summary = compute_journal_comparison(canonical_trades, entries, ref_contract=ref_contract)
+canonical_signal_ids = {t.signal_id for t in canonical_trades}
+scoped_entries = [
+    e
+    for e in entries
+    if not (e.signal_id or "").strip() or e.signal_id in canonical_signal_ids
+]
+summary = compute_journal_comparison(canonical_trades, scoped_entries, ref_contract=ref_contract)
 
 st.subheader("系統全跟理論績效 vs. 實際跟單績效")
 k1, k2, k3, k4 = st.columns(4)
@@ -82,7 +88,7 @@ with st.form("journal_form", clear_on_submit=True):
         options=signal_options,
         format_func=lambda sid: "自主單 (無系統訊號)" if sid == "" else sid,
     )
-    followed = f2.checkbox("已跟單", value=True)
+    followed = f2.checkbox("已跟單（自主單自動設為否）", value=True)
     direction = f3.selectbox("方向", ("LONG", "SHORT", "FLAT"))
     contract_type = f4.selectbox(
         "合約", CONTRACT_TYPES, index=CONTRACT_TYPES.index(cfg.risk.default_contract)
@@ -114,11 +120,22 @@ if submitted:
             )
             pnl_twd = pnl_pts * CONTRACT_MULTIPLIERS[contract_type] * int(contracts)
 
+        existing_by_sig = {
+            e.signal_id: e.entry_id
+            for e in reversed(entries)
+            if (e.signal_id or "").strip()
+        }
+        is_discretionary = not selected_sig.strip()
+        entry_id = (
+            f"j_{uuid.uuid4().hex[:10]}"
+            if is_discretionary
+            else existing_by_sig.get(selected_sig, f"j_{uuid.uuid4().hex[:10]}")
+        )
         entry = JournalEntry(
-            entry_id=f"j_{uuid.uuid4().hex[:10]}",
+            entry_id=entry_id,
             signal_id=selected_sig,
             entry_ts=datetime.now(TAIPEI_TZ),
-            followed=bool(followed),
+            followed=False if is_discretionary else bool(followed),
             direction=direction,
             contract_type=contract_type,
             contracts=int(contracts),
