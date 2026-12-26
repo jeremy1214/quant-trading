@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -142,3 +143,44 @@ def build_runner(
         # Never write Demo paths into the real Kronos inference cache.
         return KronosRunner(model_cfg, cache=None, backend=DemoForecastBackend())
     return KronosRunner(model_cfg, cache=InferenceCache(store), backend=None)
+
+
+_HHMM_RE = re.compile(r"^(\d{2}):(\d{2})$")
+
+
+def validate_events_df(df: pd.DataFrame) -> pd.DataFrame:
+    """Clean editable events DataFrame and validate rows via EventCalendar."""
+    cleaned = df.copy()
+    cleaned["event_time_taipei"] = cleaned["event_time_taipei"].fillna("").astype(str).str.strip()
+    cleaned["title"] = cleaned["title"].fillna("").astype(str).str.strip()
+    cleaned["severity"] = cleaned["severity"].fillna("MEDIUM").astype(str).str.strip()
+    cleaned["window_before_hours"] = pd.to_numeric(
+        cleaned["window_before_hours"], errors="coerce"
+    ).fillna(0.0)
+    cleaned["window_after_hours"] = pd.to_numeric(
+        cleaned["window_after_hours"], errors="coerce"
+    ).fillna(0.0)
+    cleaned = cleaned[(cleaned["event_time_taipei"] != "") & (cleaned["title"] != "")]
+    # Delegate ISO timestamp parsing and validation to core EventCalendar.
+    EventCalendar(cleaned.to_dict(orient="records"))
+    return cleaned
+
+
+def parse_awake_windows(raw_text: str) -> list[list[str]]:
+    """Parse multiline HH:MM-HH:MM text into strictly validated awake window pairs."""
+    windows: list[list[str]] = []
+    for line in raw_text.splitlines():
+        if not line.strip():
+            continue
+        parts = [part.strip() for part in line.split("-", 1)]
+        if len(parts) != 2:
+            raise ValueError(f"清醒時段格式錯誤：{line.strip()!r}（需為 HH:MM-HH:MM）")
+        for endpoint in parts:
+            match = _HHMM_RE.fullmatch(endpoint)
+            if match is None:
+                raise ValueError(f"清醒時段格式錯誤：{endpoint!r}（需為 HH:MM）")
+            hh, mm = int(match.group(1)), int(match.group(2))
+            if not (0 <= hh <= 23 and 0 <= mm <= 59):
+                raise ValueError(f"清醒時段時間超出範圍：{endpoint!r}（00:00–23:59）")
+        windows.append(parts)
+    return windows

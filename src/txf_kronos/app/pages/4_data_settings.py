@@ -15,8 +15,10 @@ from txf_kronos.app._shared import (
     DEFAULT_CONFIG_PATH,
     MODEL_CHOICES,
     load_runtime,
+    parse_awake_windows,
     probe_gpu_status,
     resolve_repo_path,
+    validate_events_df,
 )
 from txf_kronos.core.config import save_config
 from txf_kronos.core.data.csv_provider import CsvDataProvider
@@ -91,17 +93,15 @@ edited_events = st.data_editor(
     key="events_editor",
 )
 if st.button("儲存重大事件表"):
-    events_path.parent.mkdir(parents=True, exist_ok=True)
-    cleaned = edited_events.copy()
-    cleaned["event_time_taipei"] = cleaned["event_time_taipei"].fillna("").astype(str).str.strip()
-    cleaned["title"] = cleaned["title"].fillna("").astype(str).str.strip()
-    cleaned["severity"] = cleaned["severity"].fillna("MEDIUM").astype(str).str.strip()
-    cleaned["window_before_hours"] = pd.to_numeric(cleaned["window_before_hours"], errors="coerce").fillna(0.0)
-    cleaned["window_after_hours"] = pd.to_numeric(cleaned["window_after_hours"], errors="coerce").fillna(0.0)
-    cleaned = cleaned[(cleaned["event_time_taipei"] != "") & (cleaned["title"] != "")]
-    cleaned.to_csv(events_path, index=False, encoding="utf-8")
-    store.save_events(cleaned.to_dict(orient="records"))
-    st.success(f"已更新 {events_path} 並同步至 SQLite。")
+    try:
+        cleaned = validate_events_df(edited_events)
+    except ValueError as exc:
+        st.error(f"重大事件表驗證失敗，未儲存：{exc}")
+    else:
+        events_path.parent.mkdir(parents=True, exist_ok=True)
+        cleaned.to_csv(events_path, index=False, encoding="utf-8")
+        store.save_events(cleaned.to_dict(orient="records"))
+        st.success(f"已更新 {events_path} 並同步至 SQLite。")
 
 # --- 3. config/default.yaml Editor ---
 st.header("3. 風控 / 成本 / 清醒時段設定 (default.yaml)")
@@ -154,13 +154,7 @@ with st.form("config_form"):
 
 if save_cfg_btn:
     try:
-        parsed_windows = [
-            [part.strip() for part in line.split("-", 1)]
-            for line in awake_text.splitlines()
-            if line.strip()
-        ]
-        if any(len(w) != 2 or not w[0] or not w[1] for w in parsed_windows):
-            raise ValueError("每個清醒時段必須符合 HH:MM-HH:MM 格式。")
+        parsed_windows = parse_awake_windows(awake_text)
         date.fromisoformat(cutoff_str.strip())
         equity_val = float(eq_raw.strip()) if eq_raw.strip() else None
         new_cfg = replace(

@@ -7,8 +7,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+import pytest
 
-from txf_kronos.app._shared import DemoForecastBackend
+from txf_kronos.app._shared import (
+    DemoForecastBackend,
+    parse_awake_windows,
+    validate_events_df,
+)
 from txf_kronos.app.charts import (
     build_equity_and_drawdown_chart,
     build_signal_fan_chart,
@@ -206,3 +211,59 @@ def test_demo_backend_is_deterministic_and_valid_ohlc() -> None:
     opens, highs, lows, closes = out1[..., 0], out1[..., 1], out1[..., 2], out1[..., 3]
     assert np.all(highs >= np.maximum(opens, closes))
     assert np.all(lows <= np.minimum(opens, closes))
+
+
+def test_validate_events_df_rejects_invalid_timestamp_and_accepts_valid() -> None:
+    valid = pd.DataFrame(
+        [
+            {
+                "event_time_taipei": "2026-01-29 03:00",
+                "title": "FOMC Rate Decision",
+                "severity": "HIGH",
+                "window_before_hours": 2,
+                "window_after_hours": 2,
+            },
+            {
+                "event_time_taipei": "",
+                "title": "",
+                "severity": None,
+                "window_before_hours": None,
+                "window_after_hours": None,
+            },
+        ]
+    )
+    cleaned = validate_events_df(valid)
+    assert len(cleaned) == 1
+    assert cleaned.iloc[0]["event_time_taipei"] == "2026-01-29 03:00"
+
+    for bad_ts in ("2026/05/01", "TBD", "not-a-date"):
+        bad_df = pd.DataFrame(
+            [
+                {
+                    "event_time_taipei": bad_ts,
+                    "title": "Bad Event",
+                    "severity": "HIGH",
+                    "window_before_hours": 1,
+                    "window_after_hours": 1,
+                }
+            ]
+        )
+        with pytest.raises(ValueError):
+            validate_events_df(bad_df)
+
+
+def test_parse_awake_windows_validates_strict_hhmm() -> None:
+    assert parse_awake_windows("08:45-13:45\n15:00-23:00\n") == [
+        ["08:45", "13:45"],
+        ["15:00", "23:00"],
+    ]
+    for bad_text in (
+        "08:45-99:99",
+        "abc-def",
+        "24:00-05:00",
+        "08:60-13:45",
+        "8:45-13:45",
+        "08:45",
+    ):
+        with pytest.raises(ValueError):
+            parse_awake_windows(bad_text)
