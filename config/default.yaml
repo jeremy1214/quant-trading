@@ -1,0 +1,46 @@
+model:
+  name: "Kronos-small"
+  pred_len: 6
+  sample_count: 30
+  temperature: 1.0
+  top_p: 0.9
+  seed: 42
+  training_cutoff_date: "2025-07-01"
+  device: "auto"
+
+session:
+  timezone: "Asia/Taipei"
+  awake_windows:
+    - ["08:45", "13:45"]
+    - ["15:00", "23:00"]
+
+signal:
+  min_net_expected_pts: 25.0
+  min_win_prob: 0.60
+  max_dispersion_ratio: 1.8
+  min_rr_ratio: 1.0
+  entry_tolerance_pts: 15.0
+  sl_atr_min: 0.8
+  sl_atr_max: 2.5
+  sl_mae_quantile: 0.80
+  tp_mfe_quantile: 0.60
+  expiry_minutes: 15
+  chase_limit_pts: 30.0
+
+costs:
+  tax_rate: 0.00002
+  slippage_pts: 2.0
+  fees_twd:
+    TXF: 50
+    MXF: 25
+    TMF: 12
+
+risk:
+  account_equity_twd: null
+  risk_per_trade_pct: 0.01
+  default_contract: "TMF"
+  max_contracts: 10
+
+storage:
+  db_path: "data/txf_kronos.db"
+  events_csv: "config/events.csv"
