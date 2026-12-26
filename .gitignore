@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+dist/
+build/
+
+# Project local runtime data & secrets
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.csv
+.env
+
+# Superpowers scratch / SDD workspace
+.superpowers/
+.worktrees/
